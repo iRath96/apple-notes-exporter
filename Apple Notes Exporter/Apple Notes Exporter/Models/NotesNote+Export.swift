@@ -842,6 +842,9 @@ private struct HTMLToMarkdownConverter {
 
         var result = bodyContent
 
+        // Convert tables before other transformations strip the inner tags.
+        result = processTables(result)
+
         // Convert code blocks FIRST (before other transformations strip inner tags)
         // Handles <pre> with optional style attributes (e.g. from Apple Notes monospaced blocks)
         result = processCodeBlocks(result)
@@ -908,6 +911,91 @@ private struct HTMLToMarkdownConverter {
         result = result.replacingOccurrences(of: "\n\n\n+", with: "\n\n", options: .regularExpression)
 
         return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Convert <table>...</table> blocks to a GFM markdown table. Cells are
+    /// run through `sanitizeMarkdownCell` so pipes are escaped, newlines
+    /// collapse, and entities are decoded.
+    private static func processTables(_ html: String) -> String {
+        guard let tableRe = try? NSRegularExpression(
+            pattern: "<table[^>]*>(.*?)</table>",
+            options: [.dotMatchesLineSeparators, .caseInsensitive]
+        ),
+        let rowRe = try? NSRegularExpression(
+            pattern: "<tr[^>]*>(.*?)</tr>",
+            options: [.dotMatchesLineSeparators, .caseInsensitive]
+        ),
+        let cellRe = try? NSRegularExpression(
+            pattern: "<t[dh][^>]*>(.*?)</t[dh]>",
+            options: [.dotMatchesLineSeparators, .caseInsensitive]
+        ) else {
+            return html
+        }
+
+        var result = html
+        let ns = result as NSString
+        let tables = tableRe.matches(in: result, range: NSRange(location: 0, length: ns.length))
+
+        for tableMatch in tables.reversed() {
+            let tableRange = tableMatch.range(at: 0)
+            let tableInner = (result as NSString).substring(with: tableMatch.range(at: 1))
+
+            let innerNS = tableInner as NSString
+            let rowMatches = rowRe.matches(in: tableInner, range: NSRange(location: 0, length: innerNS.length))
+
+            var rows: [[String]] = []
+            for rowMatch in rowMatches {
+                let rowInner = innerNS.substring(with: rowMatch.range(at: 1))
+                let rowInnerNS = rowInner as NSString
+                let cellMatches = cellRe.matches(in: rowInner, range: NSRange(location: 0, length: rowInnerNS.length))
+                let cells = cellMatches.map { m -> String in
+                    let raw = rowInnerNS.substring(with: m.range(at: 1))
+                    return sanitizeMarkdownCell(raw)
+                }
+                if !cells.isEmpty { rows.append(cells) }
+            }
+
+            guard !rows.isEmpty else {
+                (result as NSString).replacingCharacters(in: tableRange, with: "")
+                continue
+            }
+
+            let colCount = rows.map { $0.count }.max() ?? 0
+            let padded = rows.map { row -> [String] in
+                row + Array(repeating: "", count: max(0, colCount - row.count))
+            }
+
+            var md = "\n"
+            md += "| " + padded[0].joined(separator: " | ") + " |\n"
+            md += "| " + Array(repeating: "---", count: colCount).joined(separator: " | ") + " |\n"
+            for r in padded.dropFirst() {
+                md += "| " + r.joined(separator: " | ") + " |\n"
+            }
+            md += "\n"
+
+            result = (result as NSString).replacingCharacters(in: tableRange, with: md)
+        }
+
+        return result
+    }
+
+    /// Decode entities, collapse whitespace, and escape pipes/newlines so a
+    /// cell stays on one line in a GFM table.
+    private static func sanitizeMarkdownCell(_ raw: String) -> String {
+        var s = raw
+        s = s.replacingOccurrences(of: "<br\\s*/?>", with: " ", options: [.regularExpression, .caseInsensitive])
+        s = s.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        s = s.replacingOccurrences(of: "&nbsp;", with: " ")
+        s = s.replacingOccurrences(of: "&amp;", with: "&")
+        s = s.replacingOccurrences(of: "&lt;", with: "<")
+        s = s.replacingOccurrences(of: "&gt;", with: ">")
+        s = s.replacingOccurrences(of: "&quot;", with: "\"")
+        s = s.replacingOccurrences(of: "&#39;", with: "'")
+        s = s.replacingOccurrences(of: "|", with: "\\|")
+        s = s.replacingOccurrences(of: "\r\n", with: "\n")
+        s = s.replacingOccurrences(of: "\n", with: " ")
+        s = s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        return s.trimmingCharacters(in: .whitespaces)
     }
 
     /// Convert <pre> blocks (with optional style attributes) to Markdown fenced code blocks.
