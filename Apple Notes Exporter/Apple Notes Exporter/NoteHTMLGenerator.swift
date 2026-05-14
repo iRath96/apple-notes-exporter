@@ -227,14 +227,7 @@ class NoteHTMLGenerator {
                 // segment is raw plaintext from the note; escape it unless we're
                 // about to replace it with attachment HTML below.
                 var styledText = run.hasAttachmentInfo ? segment : segment.htmlEscaped
-                var openTags: [String] = []
-                var closeTags: [String] = []
-
-                if run.fontWeight == 1 || run.fontWeight == 3 { openTags.append("<b>"); closeTags.insert("</b>", at: 0) }
-                if run.fontWeight == 2 || run.fontWeight == 3 { openTags.append("<i>"); closeTags.insert("</i>", at: 0) }
-                if run.underlined != 0 { openTags.append("<u>"); closeTags.insert("</u>", at: 0) }
-                if run.strikethrough != 0 { openTags.append("<s>"); closeTags.insert("</s>", at: 0) }
-                if !run.link.isEmpty { openTags.append("<a href='\(sanitizeLinkHref(run.link))'>"); closeTags.insert("</a>", at: 0) }
+                let (openInline, closeInline) = Self.inlineStyleTags(for: run)
 
                 if run.hasAttachmentInfo {
                     styledText = processAttachmentRun(run: run)
@@ -251,7 +244,7 @@ class NoteHTMLGenerator {
                     }
 
                     if !part.isEmpty {
-                        currentListItemHTML += openTags.joined() + part + closeTags.joined()
+                        currentListItemHTML += openInline + part + closeInline
                     }
 
                     if !isLastPart {
@@ -270,25 +263,21 @@ class NoteHTMLGenerator {
                 }
 
                 // Non-list content
-                var openTags: [String] = []
-                var closeTags: [String] = []
+                var openBlock = ""
+                var closeBlock = ""
 
                 if run.hasParagraphStyle {
                     let style = run.paragraphStyle
                     switch style.styleType {
-                    case 0: openTags.append("<h1>"); closeTags.insert("</h1>", at: 0)
-                    case 1: openTags.append("<h2>"); closeTags.insert("</h2>", at: 0)
-                    case 2: openTags.append("<h3>"); closeTags.insert("</h3>", at: 0)
-                    case 4: openTags.append("<pre style='white-space: pre-wrap; font-family: monospace; background: #f5f5f5; padding: 8px; border-radius: 4px; margin: 4px 0;'>"); closeTags.insert("</pre>", at: 0)
+                    case 0: openBlock += "<h1>"; closeBlock = "</h1>" + closeBlock
+                    case 1: openBlock += "<h2>"; closeBlock = "</h2>" + closeBlock
+                    case 2: openBlock += "<h3>"; closeBlock = "</h3>" + closeBlock
+                    case 4: openBlock += "<pre style='white-space: pre-wrap; font-family: monospace; background: #f5f5f5; padding: 8px; border-radius: 4px; margin: 4px 0;'>"; closeBlock = "</pre>" + closeBlock
                     default: break
                     }
                 }
 
-                if run.fontWeight == 1 || run.fontWeight == 3 { openTags.append("<b>"); closeTags.insert("</b>", at: 0) }
-                if run.fontWeight == 2 || run.fontWeight == 3 { openTags.append("<i>"); closeTags.insert("</i>", at: 0) }
-                if run.underlined != 0 { openTags.append("<u>"); closeTags.insert("</u>", at: 0) }
-                if run.strikethrough != 0 { openTags.append("<s>"); closeTags.insert("</s>", at: 0) }
-                if !run.link.isEmpty { openTags.append("<a href='\(sanitizeLinkHref(run.link))'>"); closeTags.insert("</a>", at: 0) }
+                let (openInline, closeInline) = Self.inlineStyleTags(for: run)
 
                 let renderedSegment: String
                 if run.hasAttachmentInfo {
@@ -297,7 +286,7 @@ class NoteHTMLGenerator {
                     renderedSegment = segment.htmlEscaped
                 }
 
-                html += openTags.joined() + renderedSegment.replacingOccurrences(of: "\n", with: "<br>") + closeTags.joined()
+                html += openBlock + openInline + renderedSegment.replacingOccurrences(of: "\n", with: "<br>") + closeInline + closeBlock
             }
 
             currentPos = endPos
@@ -349,7 +338,7 @@ class NoteHTMLGenerator {
     /// Sanitize a link href to block XSS via javascript:/data:/vbscript: URIs.
     /// Allows http(s), mailto, tel, ftp, sms, and Apple Notes internal links;
     /// everything else is replaced with "#". Also HTML-escapes the allowed URL.
-    private func sanitizeLinkHref(_ link: String) -> String {
+    static func sanitizeLinkHref(_ link: String) -> String {
         let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = trimmed.lowercased()
         let allowedSchemes = ["http://", "https://", "mailto:", "applenotes:", "tel:", "sms:", "ftp://"]
@@ -357,6 +346,34 @@ class NoteHTMLGenerator {
             return trimmed.htmlEscaped
         }
         return "#"
+    }
+
+    /// Compute the inline opening/closing HTML wrappers for an AttributeRun's
+    /// character-level formatting (bold/italic/underline/strikethrough/link).
+    /// Block-level styles (headings, lists, pre) are handled by callers.
+    /// Passing `skipForWhitespaceOnly: true` suppresses wrappers around
+    /// whitespace-only segments — Apple Notes sometimes emits a bold/italic
+    /// run around a bare newline, which would otherwise produce empty `<b></b>`
+    /// pairs that the markdown converter renders as stray `** **`.
+    static func inlineStyleTags(for run: AttributeRun,
+                                segment: String? = nil,
+                                skipForWhitespaceOnly: Bool = false) -> (open: String, close: String) {
+        if skipForWhitespaceOnly,
+           let seg = segment,
+           seg.allSatisfy({ $0.isWhitespace || $0.isNewline }) {
+            return ("", "")
+        }
+        var open = ""
+        var close = ""
+        if run.fontWeight == 1 || run.fontWeight == 3 { open += "<b>";  close = "</b>" + close }
+        if run.fontWeight == 2 || run.fontWeight == 3 { open += "<i>";  close = "</i>" + close }
+        if run.underlined != 0                        { open += "<u>";  close = "</u>" + close }
+        if run.strikethrough != 0                     { open += "<s>";  close = "</s>" + close }
+        if !run.link.isEmpty {
+            open += "<a href='\(sanitizeLinkHref(run.link))'>"
+            close = "</a>" + close
+        }
+        return (open, close)
     }
 
     /// Query inline attachment text using the C parser API

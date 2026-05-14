@@ -545,12 +545,10 @@ class TableParser {
     }
 
     /// Render a single cell's Note (text + attribute_runs) as inline HTML.
-    /// Handles bold, italic, underline, strikethrough, and links. Block-level
-    /// elements (lists, headings, code blocks) and embedded attachments are
-    /// not produced — cells in Apple Notes tables can't contain those.
-    /// Newlines become <br>. Bold/italic wrappers around whitespace-only
-    /// segments are suppressed so we don't emit empty <b></b> pairs (which
-    /// the markdown converter would otherwise render as stray "** **").
+    /// Reuses NoteHTMLGenerator.inlineStyleTags so the bold/italic/underline/
+    /// strikethrough/link logic stays in one place. Block-level styles
+    /// (lists, headings, code blocks) and embedded attachments aren't produced
+    /// here — cells in Apple Notes tables can't contain those.
     static func renderCellHTML(from note: Note) -> String {
         let text = note.noteText
         let utf16 = text.utf16
@@ -569,37 +567,16 @@ class TableParser {
             pos = endPos
             if segment.isEmpty { continue }
 
-            var open: [String] = []
-            var close: [String] = []
-            let hasVisibleContent = !segment.allSatisfy { $0.isWhitespace || $0.isNewline }
-            if hasVisibleContent {
-                if run.fontWeight == 1 || run.fontWeight == 3 { open.append("<b>"); close.insert("</b>", at: 0) }
-                if run.fontWeight == 2 || run.fontWeight == 3 { open.append("<i>"); close.insert("</i>", at: 0) }
-                if run.underlined != 0 { open.append("<u>"); close.insert("</u>", at: 0) }
-                if run.strikethrough != 0 { open.append("<s>"); close.insert("</s>", at: 0) }
-                if !run.link.isEmpty {
-                    open.append("<a href=\"\(sanitizeCellLink(run.link))\">")
-                    close.insert("</a>", at: 0)
-                }
-            }
+            // Suppress wrappers around bare-newline segments so we don't
+            // emit empty <b></b> pairs that turn into stray "** **" later.
+            let (open, close) = NoteHTMLGenerator.inlineStyleTags(
+                for: run, segment: segment, skipForWhitespaceOnly: true)
 
             let escaped = segment.htmlEscaped.replacingOccurrences(of: "\n", with: "<br>")
-            html += open.joined() + escaped + close.joined()
+            html += open + escaped + close
         }
 
         return html
-    }
-
-    /// Subset of allowed schemes for cell links; same allowlist used by the
-    /// note-body renderer for hrefs.
-    private static func sanitizeCellLink(_ link: String) -> String {
-        let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = trimmed.lowercased()
-        let allowed = ["http://", "https://", "mailto:", "applenotes:", "tel:", "sms:", "ftp://"]
-        if allowed.contains(where: { lower.hasPrefix($0) }) {
-            return trimmed.htmlEscaped
-        }
-        return "#"
     }
 
     /// Parse cell contents from cellColumns dictionary
