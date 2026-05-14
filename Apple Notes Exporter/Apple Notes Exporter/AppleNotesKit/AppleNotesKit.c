@@ -751,6 +751,29 @@ ane_db *ane_open(const char *db_path)
         return NULL;
     }
 
+    /* If the DB was last closed in WAL mode and the user is pointing at a
+     * standalone .sqlite copy (no -wal/-shm next to it), SQLite refuses to
+     * read it. Detect that by attempting any read; on failure, reopen as
+     * URI with immutable=1 which bypasses WAL recovery for read-only access.
+     * This is essential for testing against detached database snapshots. */
+    sqlite3_stmt *probe = NULL;
+    if (sqlite3_prepare_v2(db->sqlite,
+            "SELECT name FROM sqlite_master LIMIT 1", -1, &probe, NULL) != SQLITE_OK) {
+        sqlite3_close(db->sqlite);
+        db->sqlite = NULL;
+
+        char uri[ANE_BUF_PATH + 32];
+        snprintf(uri, sizeof(uri), "file:%s?immutable=1", db->db_path);
+        if (sqlite3_open_v2(uri, &db->sqlite,
+                SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, NULL) != SQLITE_OK) {
+            free(db->db_path);
+            free(db);
+            return NULL;
+        }
+    } else {
+        sqlite3_finalize(probe);
+    }
+
     /* Cache table names from sqlite_master */
     _load_tables(db);
 
