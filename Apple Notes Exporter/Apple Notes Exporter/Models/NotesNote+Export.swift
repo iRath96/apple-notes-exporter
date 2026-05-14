@@ -979,19 +979,55 @@ private struct HTMLToMarkdownConverter {
         return result
     }
 
-    /// Decode entities, collapse whitespace, and escape pipes/newlines so a
-    /// cell stays on one line in a GFM table.
+    /// Convert inline-HTML tags inside a table cell to markdown (links, bold,
+    /// italic, underline, strikethrough), decode entities, collapse whitespace,
+    /// and escape pipes/newlines so the cell stays on one line in a GFM table.
     private static func sanitizeMarkdownCell(_ raw: String) -> String {
         var s = raw
+
+        // Convert <br> to a soft space first (cells must stay on one line).
         s = s.replacingOccurrences(of: "<br\\s*/?>", with: " ", options: [.regularExpression, .caseInsensitive])
+
+        // Links: <a href="X">Y</a> -> [Y](X). Accept either quote style.
+        s = s.replacingOccurrences(
+            of: "<a\\s+[^>]*href=[\"']([^\"']*)[\"'][^>]*>(.*?)</a>",
+            with: "[$2]($1)",
+            options: [.regularExpression, .caseInsensitive])
+
+        // Inline formatting -> markdown.
+        s = s.replacingOccurrences(of: "<\\s*b\\s*>(.*?)<\\s*/\\s*b\\s*>",
+                                   with: "**$1**",
+                                   options: [.regularExpression, .caseInsensitive])
+        s = s.replacingOccurrences(of: "<\\s*strong\\s*>(.*?)<\\s*/\\s*strong\\s*>",
+                                   with: "**$1**",
+                                   options: [.regularExpression, .caseInsensitive])
+        s = s.replacingOccurrences(of: "<\\s*i\\s*>(.*?)<\\s*/\\s*i\\s*>",
+                                   with: "*$1*",
+                                   options: [.regularExpression, .caseInsensitive])
+        s = s.replacingOccurrences(of: "<\\s*em\\s*>(.*?)<\\s*/\\s*em\\s*>",
+                                   with: "*$1*",
+                                   options: [.regularExpression, .caseInsensitive])
+        s = s.replacingOccurrences(of: "<\\s*u\\s*>(.*?)<\\s*/\\s*u\\s*>",
+                                   with: "_$1_",
+                                   options: [.regularExpression, .caseInsensitive])
+        s = s.replacingOccurrences(of: "<\\s*s\\s*>(.*?)<\\s*/\\s*s\\s*>",
+                                   with: "~~$1~~",
+                                   options: [.regularExpression, .caseInsensitive])
+
+        // Drop any remaining tags.
         s = s.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+
+        // Decode entities.
         s = s.replacingOccurrences(of: "&nbsp;", with: " ")
         s = s.replacingOccurrences(of: "&amp;", with: "&")
         s = s.replacingOccurrences(of: "&lt;", with: "<")
         s = s.replacingOccurrences(of: "&gt;", with: ">")
         s = s.replacingOccurrences(of: "&quot;", with: "\"")
         s = s.replacingOccurrences(of: "&#39;", with: "'")
+
+        // Escape pipes (must come AFTER link conversion so [text](url) parens stay).
         s = s.replacingOccurrences(of: "|", with: "\\|")
+
         s = s.replacingOccurrences(of: "\r\n", with: "\n")
         s = s.replacingOccurrences(of: "\n", with: " ")
         s = s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)

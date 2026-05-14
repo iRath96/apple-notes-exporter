@@ -29,32 +29,32 @@ import SQLite3
 import zlib
 import OSLog
 
-/// Represents a parsed table with rows and columns
+/// Represents a parsed table with rows and columns.
+/// Cells are stored as inline HTML so per-run formatting (links, bold,
+/// italic, underline, strikethrough) is preserved through the pipeline.
 struct ParsedTable {
+    /// Each cell is inline HTML (already escaped where needed). For plain
+    /// text, callers should run the cell through `Self.stripTags`.
     let rows: [[String]]
     let rowCount: Int
     let columnCount: Int
 
-    /// Convert table to plain text representation
+    /// Convert table to plain text representation (HTML tags stripped, entities decoded).
     func toPlainText() -> String {
         var result = ""
         for row in rows {
-            result += row.joined(separator: "\t") + "\n"
+            result += row.map(Self.stripTags).joined(separator: "\t") + "\n"
         }
         return result
     }
 
-    /// Convert table to HTML representation
+    /// Convert table to HTML representation. Cells are emitted as-is (they are inline HTML).
     func toHTML() -> String {
         var html = "<table border=\"1\" style=\"border-collapse: collapse; margin: 20px 0;\">\n"
         for row in rows {
             html += "  <tr>\n"
             for cell in row {
-                let escapedCell = cell
-                    .replacingOccurrences(of: "&", with: "&amp;")
-                    .replacingOccurrences(of: "<", with: "&lt;")
-                    .replacingOccurrences(of: ">", with: "&gt;")
-                html += "    <td style=\"padding: 8px; border: 1px solid #ddd;\">\(escapedCell)</td>\n"
+                html += "    <td style=\"padding: 8px; border: 1px solid #ddd;\">\(cell)</td>\n"
             }
             html += "  </tr>\n"
         }
@@ -81,6 +81,20 @@ struct ParsedTable {
 
         result += "\n"
         return result
+    }
+
+    /// Strip HTML tags and decode common entities for plain-text rendering.
+    static func stripTags(_ s: String) -> String {
+        var out = s
+        out = out.replacingOccurrences(of: "<br\\s*/?>", with: " ", options: [.regularExpression, .caseInsensitive])
+        out = out.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        out = out.replacingOccurrences(of: "&nbsp;", with: " ")
+        out = out.replacingOccurrences(of: "&amp;", with: "&")
+        out = out.replacingOccurrences(of: "&lt;", with: "<")
+        out = out.replacingOccurrences(of: "&gt;", with: ">")
+        out = out.replacingOccurrences(of: "&quot;", with: "\"")
+        out = out.replacingOccurrences(of: "&#39;", with: "'")
+        return out
     }
 }
 
@@ -530,6 +544,64 @@ class TableParser {
         return Int(firstEntry.value.unsignedIntegerValue)
     }
 
+    /// Render a single cell's Note (text + attribute_runs) as inline HTML.
+    /// Handles bold, italic, underline, strikethrough, and links. Block-level
+    /// elements (lists, headings, code blocks) and embedded attachments are
+    /// not produced — cells in Apple Notes tables can't contain those.
+    /// Newlines become <br>. Bold/italic wrappers around whitespace-only
+    /// segments are suppressed so we don't emit empty <b></b> pairs (which
+    /// the markdown converter would otherwise render as stray "** **").
+    static func renderCellHTML(from note: Note) -> String {
+        let text = note.noteText
+        let utf16 = text.utf16
+        var pos = 0
+        var html = ""
+
+        for run in note.attributeRun {
+            let length = Int(run.length)
+            let endPos = min(pos + length, utf16.count)
+            guard let s = utf16.index(utf16.startIndex, offsetBy: pos, limitedBy: utf16.endIndex),
+                  let e = utf16.index(utf16.startIndex, offsetBy: endPos, limitedBy: utf16.endIndex) else {
+                pos = endPos
+                continue
+            }
+            let segment = String(utf16[s..<e]) ?? ""
+            pos = endPos
+            if segment.isEmpty { continue }
+
+            var open: [String] = []
+            var close: [String] = []
+            let hasVisibleContent = !segment.allSatisfy { $0.isWhitespace || $0.isNewline }
+            if hasVisibleContent {
+                if run.fontWeight == 1 || run.fontWeight == 3 { open.append("<b>"); close.insert("</b>", at: 0) }
+                if run.fontWeight == 2 || run.fontWeight == 3 { open.append("<i>"); close.insert("</i>", at: 0) }
+                if run.underlined != 0 { open.append("<u>"); close.insert("</u>", at: 0) }
+                if run.strikethrough != 0 { open.append("<s>"); close.insert("</s>", at: 0) }
+                if !run.link.isEmpty {
+                    open.append("<a href=\"\(sanitizeCellLink(run.link))\">")
+                    close.insert("</a>", at: 0)
+                }
+            }
+
+            let escaped = segment.htmlEscaped.replacingOccurrences(of: "\n", with: "<br>")
+            html += open.joined() + escaped + close.joined()
+        }
+
+        return html
+    }
+
+    /// Subset of allowed schemes for cell links; same allowlist used by the
+    /// note-body renderer for hrefs.
+    private static func sanitizeCellLink(_ link: String) -> String {
+        let trimmed = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        let allowed = ["http://", "https://", "mailto:", "applenotes:", "tel:", "sms:", "ftp://"]
+        if allowed.contains(where: { lower.hasPrefix($0) }) {
+            return trimmed.htmlEscaped
+        }
+        return "#"
+    }
+
     /// Parse cell contents from cellColumns dictionary
     private func parseCellColumns(_ object: MergeableDataObjectEntry,
                                    into table: inout [[String]],
@@ -592,11 +664,9 @@ class TableParser {
 
                 Logger.noteQuery.debug("TableParser.parseCellColumns: Cell[\(rowIndex),\(colIndex)]: object index \(cellObjectIndex), hasNote=\(cellObject.hasNote)")
 
-                // Extract text from the cell Note object
+                // Render cell as inline HTML so per-run formatting survives.
                 if cellObject.hasNote {
-                    let cellText = cellObject.note.noteText
-                    Logger.noteQuery.debug("TableParser.parseCellColumns: Cell[\(rowIndex),\(colIndex)]: text='\(cellText)'")
-                    table[rowIndex][colIndex] = cellText
+                    table[rowIndex][colIndex] = TableParser.renderCellHTML(from: cellObject.note)
                     cellsFound += 1
                 } else {
                     Logger.noteQuery.warning("TableParser.parseCellColumns: Cell object does not have note")
