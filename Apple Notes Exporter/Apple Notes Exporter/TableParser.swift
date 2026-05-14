@@ -241,7 +241,11 @@ class TableParser {
         // Parse the table structure
         Logger.noteQuery.debug("TableParser.buildTable: Processing \(tableObject.customMap.mapEntry.count) map entries")
         for mapEntry in tableObject.customMap.mapEntry {
-            let keyIndex = Int(mapEntry.key) - 1
+            // ICTable map_entry.key is a 0-indexed position into key_items
+            // (matches the apple_cloud_notes_parser reference). Earlier
+            // ports subtracted 1 here, which silently swapped "crRows" with
+            // "crColumns" on macOS 15+ tables and made the parser fail.
+            let keyIndex = Int(mapEntry.key)
             guard keyIndex >= 0 && keyIndex < keyItems.count else {
                 Logger.noteQuery.debug("TableParser.buildTable: Skipping entry with invalid key index \(keyIndex)")
                 continue
@@ -332,7 +336,7 @@ class TableParser {
         // - "crColumns" (some newer formats)
         // We need to find any key that points to a Dictionary with the column->row->cell structure
         for mapEntry in tableObject.customMap.mapEntry {
-            let keyIndex = Int(mapEntry.key) - 1
+            let keyIndex = Int(mapEntry.key)
             guard keyIndex >= 0 && keyIndex < keyItems.count else { continue }
             let keyName = keyItems[keyIndex]
 
@@ -368,7 +372,7 @@ class TableParser {
         if !foundCellColumns {
             Logger.noteQuery.warning("TableParser.buildTable: No cellColumns found in table - cells will be empty")
             let availableKeys = tableObject.customMap.mapEntry.map { entry -> String in
-                let keyIndex = Int(entry.key) - 1
+                let keyIndex = Int(entry.key)
                 if keyIndex >= 0 && keyIndex < keyItems.count {
                     return keyItems[keyIndex]
                 } else {
@@ -465,7 +469,7 @@ class TableParser {
 
             // Try all map entries, not just the first
             for (index, entry) in object.customMap.mapEntry.enumerated() {
-                let keyIndex = Int(entry.key) - 1
+                let keyIndex = Int(entry.key)
                 let keyName = keyIndex >= 0 && keyIndex < keyItems.count ? keyItems[keyIndex] : "unknown"
                 let nestedObjectIndex = Int(entry.value.objectIndex)
 
